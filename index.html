@@ -1062,9 +1062,6 @@
   </div>
 
   <script>
-    // تعريف الدوال العامة
-    let openGallery, whatsappInquiry, viewProfile, editProduct, deleteProduct;
-
     window.addEventListener('DOMContentLoaded', function() {
       // إعدادات Supabase
       const SUPABASE_URL = 'https://pxqlluxfxkzcyncafjbh.supabase.co';
@@ -1198,6 +1195,80 @@
           }
         } catch (err) {
           console.error('خطأ في شارة الإشعارات:', err);
+        }
+      }
+
+      // دالة للحصول على إحصائيات المتابعة
+      async function getFollowStats(userId) {
+        try {
+          const [followersRes, followingRes] = await Promise.all([
+            supabaseClient.from('follows').select('*', { count: 'exact', head: true }).eq('following_id', userId),
+            supabaseClient.from('follows').select('*', { count: 'exact', head: true }).eq('follower_id', userId)
+          ]);
+          return {
+            followers: followersRes.count || 0,
+            following: followingRes.count || 0
+          };
+        } catch (err) {
+          console.error('خطأ في إحصائيات المتابعة:', err);
+          return { followers: 0, following: 0 };
+        }
+      }
+
+      // دالة للتحقق من حالة المتابعة
+      async function checkFollowStatus(followingId) {
+        if (!currentUser) return false;
+        const { data, error } = await supabaseClient
+          .from('follows')
+          .select('id')
+          .eq('follower_id', currentUser.id)
+          .eq('following_id', followingId)
+          .maybeSingle();
+        if (error) {
+          console.error('خطأ في التحقق من المتابعة:', error);
+          return false;
+        }
+        return !!data;
+      }
+
+      // دالة لمتابعة مستخدم
+      async function followUser(followingId) {
+        if (!currentUser) return false;
+        try {
+          const { error } = await supabaseClient
+            .from('follows')
+            .insert({ follower_id: currentUser.id, following_id: followingId });
+          if (error) throw error;
+
+          // إنشاء إشعار للمستخدم الآخر
+          await supabaseClient.from('notifications').insert({
+            user_id: followingId,
+            type: 'follow',
+            actor_id: currentUser.id,
+            message: `بدأ متابعتك`
+          });
+
+          return true;
+        } catch (err) {
+          console.error('خطأ في المتابعة:', err);
+          return false;
+        }
+      }
+
+      // دالة لإلغاء المتابعة
+      async function unfollowUser(followingId) {
+        if (!currentUser) return false;
+        try {
+          const { error } = await supabaseClient
+            .from('follows')
+            .delete()
+            .eq('follower_id', currentUser.id)
+            .eq('following_id', followingId);
+          if (error) throw error;
+          return true;
+        } catch (err) {
+          console.error('خطأ في إلغاء المتابعة:', err);
+          return false;
         }
       }
 
@@ -1497,7 +1568,7 @@
       });
 
       // دالة تعديل المنتج
-      editProduct = (productId) => {
+      window.editProduct = (productId) => {
         editingProductId = productId;
         supabaseClient
           .from('products')
@@ -1603,7 +1674,7 @@
         editError.textContent = '';
       });
 
-      deleteProduct = async (productId) => {
+      window.deleteProduct = async (productId) => {
         if (!confirm('هل أنت متأكد من حذف هذا المنتج؟')) return;
         try {
           const { error } = await supabaseClient
@@ -1621,12 +1692,12 @@
         if (!currentUser) return;
         profileContainer.innerHTML = '<div class="loading">جاري التحميل...</div>';
         try {
-          const { data: userProducts, error } = await supabaseClient
-            .from('products')
-            .select('*')
-            .eq('seller_id', currentUser.id)
-            .order('created_at', { ascending: false });
-          if (error) throw error;
+          const [userProductsRes, followStats] = await Promise.all([
+            supabaseClient.from('products').select('*').eq('seller_id', currentUser.id).order('created_at', { ascending: false }),
+            getFollowStats(currentUser.id)
+          ]);
+          if (userProductsRes.error) throw userProductsRes.error;
+          const userProducts = userProductsRes.data;
 
           profileContainer.innerHTML = `
             <div class="profile-header">
@@ -1640,8 +1711,8 @@
                 <h3>${currentUser.username}</h3>
                 <div class="profile-stats">
                   <div class="stat"><span class="number">${userProducts.length}</span><br>منتجات</div>
-                  <div class="stat"><span class="number">0</span><br>متابعون</div>
-                  <div class="stat"><span class="number">0</span><br>يتابع</div>
+                  <div class="stat"><span class="number">${followStats.followers}</span><br>متابعون</div>
+                  <div class="stat"><span class="number">${followStats.following}</span><br>يتابع</div>
                 </div>
               </div>
             </div>
@@ -1748,19 +1819,17 @@
       async function renderOtherProfile(userId) {
         otherProfileContainer.innerHTML = '<div class="loading">جاري التحميل...</div>';
         try {
-          const { data: profile, error: profileError } = await supabaseClient
-            .from('profiles')
-            .select('*')
-            .eq('id', userId)
-            .single();
-          if (profileError) throw profileError;
-          const { data: userProducts, error: productsError } = await supabaseClient
-            .from('products')
-            .select('*')
-            .eq('seller_id', userId)
-            .order('created_at', { ascending: false });
-          if (productsError) throw productsError;
-          const isFollowing = false;
+          const [profileRes, userProductsRes, followStats, isFollowing] = await Promise.all([
+            supabaseClient.from('profiles').select('*').eq('id', userId).single(),
+            supabaseClient.from('products').select('*').eq('seller_id', userId).order('created_at', { ascending: false }),
+            getFollowStats(userId),
+            checkFollowStatus(userId)
+          ]);
+          if (profileRes.error) throw profileRes.error;
+          if (userProductsRes.error) throw userProductsRes.error;
+          const profile = profileRes.data;
+          const userProducts = userProductsRes.data;
+
           otherProfileContainer.innerHTML = `
             <div style="display: flex; align-items: center; gap: 20px; margin-bottom: 25px;">
               <i class="fas fa-arrow-right" id="backFromOtherProfile" style="font-size: 1.8rem; color: var(--primary); cursor: pointer;"></i>
@@ -1772,8 +1841,8 @@
                 <h3>${profile.username}</h3>
                 <div class="profile-stats">
                   <div class="stat"><span class="number">${userProducts.length}</span><br>منتجات</div>
-                  <div class="stat"><span class="number">0</span><br>متابعون</div>
-                  <div class="stat"><span class="number">0</span><br>يتابع</div>
+                  <div class="stat"><span class="number">${followStats.followers}</span><br>متابعون</div>
+                  <div class="stat"><span class="number">${followStats.following}</span><br>يتابع</div>
                 </div>
               </div>
             </div>
@@ -1782,10 +1851,11 @@
               <p><i class="fas fa-map-marker-alt"></i> ${profile.region || 'لم يحدد'}</p>
               <p><i class="fab fa-whatsapp"></i> ${profile.phone || 'رقم غير متوفر'}</p>
             </div>
-            <button class="btn btn-outline" id="followBtn">${isFollowing ? 'متابع' : 'متابعة'}</button>
+            <button class="btn btn-outline" id="followBtn">${isFollowing ? 'إلغاء المتابعة' : 'متابعة'}</button>
             <h3 style="margin:25px 0 15px;">منتجات المستخدم</h3>
             <div class="products-grid" id="otherUserProductsGrid"></div>
           `;
+
           const userGrid = document.getElementById('otherUserProductsGrid');
           if (userProducts.length > 0) {
             userGrid.innerHTML = userProducts.map(p => {
@@ -1807,12 +1877,37 @@
           } else {
             userGrid.innerHTML = '<div class="empty-state">لا توجد منتجات</div>';
           }
+
           document.getElementById('backFromOtherProfile').addEventListener('click', () => {
             showPage('search');
           });
-          document.getElementById('followBtn').addEventListener('click', async () => {
+
+          const followBtn = document.getElementById('followBtn');
+          followBtn.addEventListener('click', async () => {
             if (!currentUser) { authModal.classList.add('show'); return; }
-            alert('تمت المتابعة بنجاح (محاكاة)');
+            const currentlyFollowing = followBtn.textContent === 'إلغاء المتابعة';
+            if (currentlyFollowing) {
+              const success = await unfollowUser(userId);
+              if (success) {
+                followBtn.textContent = 'متابعة';
+                // تحديث العداد
+                const stats = await getFollowStats(userId);
+                const statDivs = document.querySelector('#otherProfileContainer .profile-stats').children;
+                if (statDivs[1]) statDivs[1].querySelector('.number').textContent = stats.followers;
+              } else {
+                alert('فشل إلغاء المتابعة');
+              }
+            } else {
+              const success = await followUser(userId);
+              if (success) {
+                followBtn.textContent = 'إلغاء المتابعة';
+                const stats = await getFollowStats(userId);
+                const statDivs = document.querySelector('#otherProfileContainer .profile-stats').children;
+                if (statDivs[1]) statDivs[1].querySelector('.number').textContent = stats.followers;
+              } else {
+                alert('فشل المتابعة');
+              }
+            }
           });
         } catch (err) {
           console.error(err);
@@ -1892,7 +1987,7 @@
         }
       }
 
-      openGallery = (images) => {
+      window.openGallery = (images) => {
         if (!images || images.length === 0) return;
         currentGalleryImages = images;
         gallerySlider.innerHTML = images.map(src => `<img src="${src}">`).join('');
@@ -1900,7 +1995,7 @@
         galleryModal.classList.add('show');
       };
 
-      whatsappInquiry = async (phone, productName, productId) => {
+      window.whatsappInquiry = async (phone, productName, productId) => {
         if (!currentUser) { authModal.classList.add('show'); return; }
         const message = encodeURIComponent(`مرحباً، أود الاستفسار عن منتج: ${productName}`);
         window.open(`https://wa.me/${phone}?text=${message}`, '_blank');
@@ -1922,7 +2017,7 @@
         } catch (err) { console.error('خطأ في إنشاء إشعار الاستفسار:', err); }
       };
 
-      viewProfile = (userId) => {
+      window.viewProfile = (userId) => {
         showPage('otherProfile', { userId });
       };
 
